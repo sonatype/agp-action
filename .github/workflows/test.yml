@@ -72,3 +72,7 @@ jobs:
       - name: Test governed Bedrock role resolution
         run: |
           bash scripts/resolve-bedrock-role_test.sh
+
+      - name: Test credential file cleanup
+        run: |
+          bash scripts/credential-files_test.sh
