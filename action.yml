@@ -291,10 +291,10 @@ runs:
           echo "DEBUG: INPUT_VULNERABILITIES first 200 chars: ${INPUT_VULNERABILITIES:0:200}"
         fi
 
-        # One EXIT trap for every credential file: a second EXIT trap would replace it.
-        source "${{ github.action_path }}/scripts/credential-files.sh"
-        source "${{ github.action_path }}/scripts/agent-container.sh"
-        trap 'stop_agent_container; remove_credential_files' EXIT
+        # One EXIT trap for the whole step: a second EXIT trap would replace it.
+        source "${{ github.action_path }}/scripts/step-cleanup.sh"
+        claim_step
+        trap cleanup_step EXIT
 
         # Create Maven settings.xml if provided
         MVN_SETTINGS_MOUNT=""
@@ -444,7 +444,5 @@ runs:
       if: ${{ always() }}
       shell: bash
       run: |
-        source "${{ github.action_path }}/scripts/credential-files.sh"
-        source "${{ github.action_path }}/scripts/agent-container.sh"
-        stop_agent_container
-        remove_credential_files
+        source "${{ github.action_path }}/scripts/step-cleanup.sh"
+        cleanup_job

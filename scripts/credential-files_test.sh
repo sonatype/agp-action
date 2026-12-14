@@ -270,9 +270,9 @@ check "C3: with two files rendered, SIGKILL leaves two and the final step remove
   "ready|maven-settings.xml netrc|" \
   "${c3_ready}|${c3_before}|$(list_dir "$rt_c3")"
 
-check "D1: action.yml has exactly one non-comment trap line and it removes the credential files" \
+check "D1: action.yml has exactly one non-comment trap line and it is the step cleanup" \
   "1|1" \
-  "$(grep -vE '^[[:space:]]*#' "${ACTION_YML}" | grep -cE '^[[:space:]]+trap ' || true)|$(grep -vE '^[[:space:]]*#' "${ACTION_YML}" | grep -E '^[[:space:]]+trap ' | grep -c 'remove_credential_files' || true)"
+  "$(grep -vE '^[[:space:]]*#' "${ACTION_YML}" | grep -cE '^[[:space:]]+trap ' || true)|$(grep -vE '^[[:space:]]*#' "${ACTION_YML}" | grep -cE '^[[:space:]]+trap cleanup_step EXIT$' || true)"
 
 D2_ACTUAL=""
 for name in maven-settings.xml init.gradle npmrc netrc; do
@@ -296,8 +296,8 @@ D4_ACTUAL="$(
          if (later) { print "not-last"; exit }
          ok = 1
          if (block !~ /if: \$\{\{ always\(\) \}\}/) ok = 0
-         if (block !~ /credential-files\.sh/) ok = 0
-         if (block !~ /remove_credential_files/) ok = 0
+         if (block !~ /step-cleanup\.sh/) ok = 0
+         if (block !~ /cleanup_job/) ok = 0
          print ok ? "ok" : "incomplete"
        }' "${ACTION_YML}"
 )"

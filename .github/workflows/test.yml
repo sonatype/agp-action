@@ -80,3 +80,7 @@ jobs:
       - name: Test agent container cleanup
         run: |
           bash scripts/agent-container_test.sh
+
+      - name: Test step cleanup ownership
+        run: |
+          bash scripts/step-cleanup_test.sh
