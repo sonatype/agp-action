@@ -76,3 +76,7 @@ jobs:
       - name: Test credential file cleanup
         run: |
           bash scripts/credential-files_test.sh
+
+      - name: Test agent container cleanup
+        run: |
+          bash scripts/agent-container_test.sh

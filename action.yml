@@ -293,7 +293,8 @@ runs:
 
         # One EXIT trap for every credential file: a second EXIT trap would replace it.
         source "${{ github.action_path }}/scripts/credential-files.sh"
-        trap remove_credential_files EXIT
+        source "${{ github.action_path }}/scripts/agent-container.sh"
+        trap 'stop_agent_container; remove_credential_files' EXIT
 
         # Create Maven settings.xml if provided
         MVN_SETTINGS_MOUNT=""
@@ -364,10 +365,14 @@ runs:
           echo "📦 netrc mounted for private pip/uv index authentication"
         fi
 
+        AGENT_CONTAINER_ID_FILE=$(agent_container_id_file)
+        rm -f "$AGENT_CONTAINER_ID_FILE"
+
         # Run AGP container (gh CLI included in image)
         # Note: We add git safe.directory config to handle GitHub Actions checkout
         # shellcheck disable=SC2086
         docker run --rm \
+          --cidfile "$AGENT_CONTAINER_ID_FILE" \
           -v "${{ github.workspace }}:/github/workspace" \
           ${MVN_SETTINGS_MOUNT} \
           ${GRADLE_INIT_MOUNT} \
@@ -440,4 +445,6 @@ runs:
       shell: bash
       run: |
         source "${{ github.action_path }}/scripts/credential-files.sh"
+        source "${{ github.action_path }}/scripts/agent-container.sh"
+        stop_agent_container
         remove_credential_files
