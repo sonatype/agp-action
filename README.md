@@ -547,10 +547,12 @@ unaffected.
       }
 ```
 
-The credentials are interpolated into Groovy source, so a secret containing a `'` would end a
-`'...'` string early. Gradle then fails with
+The credentials are interpolated into Groovy source, so a `'` in a secret ends a `'...'` string
+early. A single `'` makes Gradle fail with
 `Could not compile initialization script '/home/agp/.gradle/init.gradle'.` followed by
-`> startup failed:` and the offending line. The `'''...'''` quoting above tolerates a `'`.
+`> startup failed:` and the offending line. Several can give `Could not get unknown property`
+instead (for example `pa'ss'word`) or `Could not find method` (for example `pa''ss`). The
+`'''...'''` quoting above tolerates a `'`.
 
 Groovy still processes backslash escapes inside `'''...'''`, so a backslash in a secret can change
 it (`\n` becomes a newline and `\\` becomes one backslash) or stop the script compiling, and a
