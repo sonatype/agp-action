@@ -59,12 +59,14 @@ check "A0: name list matches the four hard-coded names in order" \
 
 new_runner_temp a12
 A1_ACTUAL="$(
-  render_credential_file maven-settings.xml '<settings/>' >/dev/null
-  render_credential_file init.gradle 'println 1' >/dev/null
-  render_credential_file npmrc '//r/:_authToken=x' >/dev/null
-  render_credential_file netrc 'machine h login u password p' >/dev/null
+  render_credential_file maven-settings.xml '<settings/>' >/dev/null || true
+  render_credential_file init.gradle 'println 1' >/dev/null || true
+  render_credential_file npmrc '//r/:_authToken=x' >/dev/null || true
+  render_credential_file netrc 'machine h login u password p' >/dev/null || true
   printf '%s|' "$(list_dir "${RUNNER_TEMP}")"
-  cat "${RUNNER_TEMP}/maven-settings.xml" "${RUNNER_TEMP}/init.gradle" "${RUNNER_TEMP}/npmrc" "${RUNNER_TEMP}/netrc" | paste -sd'~' -
+  for n in maven-settings.xml init.gradle npmrc netrc; do
+    cat "${RUNNER_TEMP}/${n}" 2>/dev/null || true
+  done | paste -sd'~' -
 )"
 check "A1: rendering the four names writes four files with the right content" \
   "init.gradle maven-settings.xml netrc npmrc|<settings/>~println 1~//r/:_authToken=x~machine h login u password p" \
@@ -76,19 +78,19 @@ check "A2: rendered files are mode 644" \
 
 check "A3: render prints only the path on stdout" \
   "${RUNNER_TEMP}/netrc" \
-  "$(render_credential_file netrc x)"
+  "$(render_credential_file netrc x || true)"
 
 new_runner_temp a4
 check "A4: rendering a name outside the list fails and writes nothing" \
   "1|" \
-  "$( { render_credential_file other.txt x; } 2>/dev/null || printf '1'; printf '|'; list_dir "${RUNNER_TEMP}")"
+  "$( ( render_credential_file other.txt x ) 2>/dev/null || printf '1'; printf '|'; list_dir "${RUNNER_TEMP}")"
 
 new_runner_temp a5
 A5_ACTUAL="$(
-  render_credential_file maven-settings.xml s >/dev/null
-  render_credential_file init.gradle g >/dev/null
-  render_credential_file npmrc n >/dev/null
-  render_credential_file netrc t >/dev/null
+  render_credential_file maven-settings.xml s >/dev/null || true
+  render_credential_file init.gradle g >/dev/null || true
+  render_credential_file npmrc n >/dev/null || true
+  render_credential_file netrc t >/dev/null || true
   touch "${RUNNER_TEMP}/keep.txt"
   remove_credential_files
   list_dir "${RUNNER_TEMP}"
@@ -99,8 +101,8 @@ check "A5: remove after all four leaves an unrelated file alone" \
 
 new_runner_temp a6
 A6_ACTUAL="$(
-  render_credential_file maven-settings.xml s >/dev/null
-  render_credential_file netrc t >/dev/null
+  render_credential_file maven-settings.xml s >/dev/null || true
+  render_credential_file netrc t >/dev/null || true
   remove_credential_files
   list_dir "${RUNNER_TEMP}"
 )"
@@ -111,7 +113,7 @@ check "A6: remove after only maven and netrc were rendered leaves nothing" \
 new_runner_temp a7
 A7_ACTUAL="$(
   remove_credential_files
-  render_credential_file npmrc n >/dev/null
+  render_credential_file npmrc n >/dev/null || true
   remove_credential_files
   remove_credential_files
   printf 'ok'
@@ -176,7 +178,7 @@ run_child b3 '
   render_credential_file maven-settings.xml s >/dev/null
   render_credential_file netrc t >/dev/null
   touch "${RUNNER_TEMP}/keep.txt"
-'
+' || true
 check "B3: trap with two rendered files and a keep.txt removes only its files" \
   "keep.txt" \
   "$(list_dir "${TEST_TMP}/rt-b3")"
@@ -198,7 +200,7 @@ b4_pid=$!
 b4_ready=timeout
 wait_for_file "${TEST_TMP}/ready-b4" && b4_ready=ready
 if [ "${b4_ready}" = ready ]; then
-  kill -TERM "$b4_pid"
+  kill -TERM "$b4_pid" 2>/dev/null || true
 fi
 wait "$b4_pid" 2>/dev/null || true
 check "B4: SIGTERM mid-run still removes all four via the trap" \
@@ -222,7 +224,7 @@ c1_pid=$!
 c1_ready=timeout
 wait_for_file "${TEST_TMP}/ready-c1" && c1_ready=ready
 if [ "${c1_ready}" = ready ]; then
-  kill -KILL "$c1_pid"
+  kill -KILL "$c1_pid" 2>/dev/null || true
 fi
 wait "$c1_pid" 2>/dev/null || true
 check "C1: SIGKILL bypasses the trap and the four files remain" \
@@ -256,7 +258,7 @@ c3_pid=$!
 c3_ready=timeout
 wait_for_file "${TEST_TMP}/ready-c3" && c3_ready=ready
 if [ "${c3_ready}" = ready ]; then
-  kill -KILL "$c3_pid"
+  kill -KILL "$c3_pid" 2>/dev/null || true
 fi
 wait "$c3_pid" 2>/dev/null || true
 c3_before="$(list_dir "$rt_c3")"
