@@ -24,7 +24,7 @@ is_container_id() {
   case $1 in
     '' | *[!0-9a-f]*) return 1 ;;
   esac
-  return 0
+  [ "${#1}" -eq 64 ]
 }
 
 remove_agent_container() {
@@ -34,6 +34,7 @@ remove_agent_container() {
   fi
   if docker inspect -- "$id" >/dev/null 2>&1; then
     printf '::warning::Could not remove the agent container %s\n' "$id"
+    return 1
   fi
   return 0
 }
@@ -46,8 +47,7 @@ sweep_stale_agent_containers() {
   local ids id removed=0
   ids=$(docker ps -aq --no-trunc --filter "label=$(agent_container_label)" 2>/dev/null || true)
   while IFS= read -r id; do
-    if is_container_id "$id"; then
-      remove_agent_container "$id"
+    if is_container_id "$id" && remove_agent_container "$id"; then
       removed=$((removed + 1))
     fi
   done <<<"$ids"
@@ -66,7 +66,7 @@ stop_agent_container() {
   id_file=$(agent_container_id_file "$dir")
   id=$(cat -- "$id_file" 2>/dev/null || true)
   if is_container_id "$id"; then
-    remove_agent_container "$id"
+    remove_agent_container "$id" || true
   fi
   rm -f -- "$id_file" 2>/dev/null || true
   return 0

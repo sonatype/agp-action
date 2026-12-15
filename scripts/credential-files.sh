@@ -39,6 +39,9 @@ remove_credential_files() {
   local name
   for name in "${CREDENTIAL_FILE_NAMES[@]}"; do
     rm -f -- "${dir}/${name}" 2>/dev/null || true
+    if [ -e "${dir}/${name}" ]; then
+      printf '::warning::Could not remove credential file %s\n' "${dir}/${name}"
+    fi
   done
   return 0
 }

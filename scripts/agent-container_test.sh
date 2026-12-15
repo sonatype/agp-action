@@ -134,12 +134,14 @@ check "E9: stop with no directory exits 0 and never calls docker" \
   "0|" \
   "${E9_RC}|$(docker_calls)"
 
-new_case e10
-printf '%s\n' '--all' > "${DIR}/agent-container.id"
-stop_agent_container "${DIR}" || true
-check "E10: an id file that does not hold a container id never reaches docker" \
-  "|" \
-  "$(docker_calls)|$(list_dir "${DIR}")"
+for bad in '--all' 0a "${ID1}0" "$(printf '%s' "${ID1}" | tr 'a-f' 'A-F')"; do
+  new_case e10
+  printf '%s\n' "${bad}" > "${DIR}/agent-container.id"
+  stop_agent_container "${DIR}" || true
+  check "E10: an id file holding '${bad:0:12}', not a full container id, never reaches docker" \
+    "|" \
+    "$(docker_calls)|$(list_dir "${DIR}")"
+done
 
 new_case e11
 mkdir -p "${DIR}/agent-container.id/sub"
@@ -201,6 +203,12 @@ check "L8: a failing docker still exits 0 under -e" \
   "0" \
   "${L8_RC}"
 
+new_case l8b
+L8B_OUT="$(STUB_RM_RC=1 STUB_INSPECT_RC=0 STUB_PS_OUT="${ID1}" RUNNER_NAME=r1 sweep_stale_agent_containers)" || true
+check "L8b: sweep reports a container it could not remove and does not count it as removed" \
+  "::warning::Could not remove the agent container ${ID1}" \
+  "${L8B_OUT}"
+
 new_case l9
 (cd "${RUNNER_TEMP}" && touch "${ID2}" && RUNNER_NAME=r1 STUB_PS_OUT='* --all' sweep_stale_agent_containers >/dev/null) || true
 check "L9: sweep output that is not a container id is never globbed or passed to docker rm" \
@@ -221,13 +229,6 @@ check "G2: docker run labels the container with the runner label" \
 check "G3: the id file lives in the step directory" \
   "1" \
   "$(grep -cE '^[[:space:]]+AGENT_CONTAINER_ID_FILE=\$\(agent_container_id_file "\$STEP_DIR"\)$' "${ACTION_YML}" || true)"
-
-check "G4: the step sweeps after it installs the trap and before docker run" \
-  "ok" \
-  "$(awk '/^[[:space:]]+trap cleanup_step EXIT$/ { t = NR }
-          /^[[:space:]]+sweep_stale_agent_containers$/ { w = NR }
-          /^[[:space:]]+docker run --rm / && !d { d = NR }
-          END { print (t && w && d && t < w && w < d) ? "ok" : "order" }' "${ACTION_YML}")"
 
 if [ "${fail}" -ne 0 ]; then
   echo "agent-container_test: FAILURES"

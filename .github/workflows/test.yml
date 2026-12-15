@@ -84,3 +84,45 @@ jobs:
       - name: Test step cleanup ownership
         run: |
           bash scripts/step-cleanup_test.sh
+
+  cleanup-after-kill:
+    name: Cleanup after Run AGP is killed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build a long-running stand-in image
+        run: |
+          printf 'FROM alpine:3.20\nENTRYPOINT ["sleep","600"]\n' | docker build -q -t agp-cleanup-test:local -
+
+      - name: Kill the Run AGP shell once its container is up
+        run: |
+          nohup bash .github/scripts/kill-run-agp-step.sh > "$RUNNER_TEMP/killer.log" 2>&1 &
+
+      - name: Run the action
+        id: action
+        continue-on-error: true
+        uses: ./
+        with:
+          github-token: dummy-token
+          docker-image: agp-cleanup-test:local
+          skip-docker-pull: "true"
+          maven-settings-xml: "<settings/>"
+          gradle-init-script: "println 'dummy'"
+          npmrc-content: "//registry.example.com/:_authToken=dummy"
+          netrc-content: |
+            machine pypi.example.com
+            login dummy
+            password dummy
+
+      - name: Assert nothing is left behind
+        run: |
+          test -e "$RUNNER_TEMP/killed" || { echo "::error::the Run AGP shell was never killed"; cat "$RUNNER_TEMP/killer.log"; exit 1; }
+          left=$(find "$RUNNER_TEMP" -path '*/agp-action.*' 2>/dev/null)
+          running=$(docker ps -q --filter "label=agp-action.runner=${RUNNER_NAME}|${RUNNER_TEMP}")
+          echo "left: [${left}] running: [${running}]"
+          test -z "$left" || { echo "::error::credential files left in RUNNER_TEMP"; exit 1; }
+          test -z "$running" || { echo "::error::agent container still running"; exit 1; }

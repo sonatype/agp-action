@@ -30,9 +30,8 @@ clean_step_dir() {
   return 0
 }
 
-# The next job empties RUNNER_TEMP, so a step that outlives a killed runner finds its directory gone.
 cleanup_step() {
-  if [ -z "${STEP_DIR:-}" ] || [ ! -d "$STEP_DIR" ]; then
+  if [ -z "${STEP_DIR:-}" ]; then
     return 0
   fi
   clean_step_dir "$STEP_DIR"
@@ -45,6 +44,7 @@ cleanup_job() {
   local dir
   for dir in "${RUNNER_TEMP}/${STEP_DIR_PREFIX}".*; do
     if [ -d "$dir" ] && [ ! -L "$dir" ]; then
+      echo "🧹 Removing credential files and agent container left by ${dir##*/}"
       clean_step_dir "$dir"
     fi
   done

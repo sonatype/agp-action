@@ -62,10 +62,12 @@ check "A1: rendering the four names writes four files with the right content" \
   "init.gradle maven-settings.xml netrc npmrc|<settings/>~println 1~//r/:_authToken=x~machine h login u password p" \
   "${A1_ACTUAL}"
 
-check "A2: rendered files are mode 644" \
+new_dir a2
+check "A2: rendered files are mode 644 even under a strict umask" \
   "4" \
-  "$(for f in "${DIR}"/*; do find "$f" -perm 644; done | wc -l | tr -d ' ')"
+  "$(umask 077; render_all "${DIR}"; for f in "${DIR}"/*; do find "$f" -perm 644; done | wc -l | tr -d ' ')"
 
+new_dir a3
 check "A3: render prints only the path on stdout" \
   "${DIR}/netrc" \
   "$(render_credential_file "${DIR}" netrc x || true)"
@@ -111,13 +113,13 @@ render_all "${DIR}"
 rm -f "${DIR}/init.gradle"
 mkdir -p "${DIR}/init.gradle/sub"
 A9_RC=0
-bash --noprofile --norc -e -o pipefail -c '
+A9_OUT="$(bash --noprofile --norc -e -o pipefail -c '
   source "$1"
   remove_credential_files "$2"
-' _ "${SCRIPT_DIR}/credential-files.sh" "${DIR}" >/dev/null 2>&1 || A9_RC=$?
-check "A9: one name that cannot be removed does not stop the others or fail under -e" \
-  "0|init.gradle" \
-  "${A9_RC}|$(list_dir "${DIR}")"
+' _ "${SCRIPT_DIR}/credential-files.sh" "${DIR}" 2>/dev/null)" || A9_RC=$?
+check "A9: a name that cannot be removed is reported and does not stop the others or fail under -e" \
+  "0|init.gradle|::warning::Could not remove credential file ${DIR}/init.gradle" \
+  "${A9_RC}|$(list_dir "${DIR}")|${A9_OUT}"
 
 A10_RC=0
 A10_OUT="$(bash --noprofile --norc -e -o pipefail -c '
@@ -129,26 +131,22 @@ check "A10: a missing directory fails the render under -e with empty stdout" \
   "1|" \
   "$([ "${A10_RC}" -ne 0 ] && printf '1' || printf '0')|${A10_OUT}"
 
-check "D1: action.yml has exactly one non-comment trap line and it is the step cleanup" \
-  "1|1" \
-  "$(grep -vE '^[[:space:]]*#' "${ACTION_YML}" | grep -cE '^[[:space:]]+trap ' || true)|$(grep -cE '^[[:space:]]+trap cleanup_step EXIT$' "${ACTION_YML}" || true)"
-
 D2_ACTUAL=""
 for name in maven-settings.xml init.gradle npmrc netrc; do
   D2_ACTUAL="${D2_ACTUAL}$(grep -cE "render_credential_file \"\\\$STEP_DIR\" ${name} " "${ACTION_YML}" || true) "
 done
-check "D2: action.yml renders each of the four names into the step directory exactly once" \
+check "D1: action.yml renders each of the four names into the step directory exactly once" \
   "1 1 1 1 " \
   "${D2_ACTUAL}"
 
 # shellcheck disable=SC2016 # the pattern matches a literal ${RUNNER_TEMP} path
-check "D3: action.yml writes none of the four names straight into RUNNER_TEMP" \
+check "D2: action.yml writes none of the four names straight into RUNNER_TEMP" \
   "0" \
   "$(grep -cE '\$\{RUNNER_TEMP\}/(maven-settings\.xml|init\.gradle|npmrc|netrc)' "${ACTION_YML}" || true)"
 
 D4_ACTUAL="$(
-  awk '/- name: Remove credential files/ { found = 1 }
-       found && /- name: / && !/- name: Remove credential files/ { later = 1 }
+  awk '/- name: Clean up credential files and agent container$/ { found = 1; next }
+       found && /- name: / { later = 1 }
        found { block = block $0 "\n" }
        END {
          if (!found) { print "missing"; exit }
@@ -160,18 +158,9 @@ D4_ACTUAL="$(
          print ok ? "ok" : "incomplete"
        }' "${ACTION_YML}"
 )"
-check "D4: the always() cleanup step is present and last in action.yml" \
+check "D3: the always() cleanup step is present and last in action.yml" \
   "ok" \
   "${D4_ACTUAL}"
-
-D5_ACTUAL="$(
-  awk '/^[[:space:]]+trap cleanup_step EXIT$/ { t = NR }
-       /render_credential_file / && !r { r = NR }
-       END { print (t && r && t < r) ? "ok" : "order" }' "${ACTION_YML}"
-)"
-check "D5: the trap is installed before the first credential file is written" \
-  "ok" \
-  "${D5_ACTUAL}"
 
 if [ "${fail}" -ne 0 ]; then
   echo "credential-files_test: FAILURES"

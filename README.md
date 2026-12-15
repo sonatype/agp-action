@@ -198,6 +198,8 @@ The `mount-docker-socket` input (default `false`) bind-mounts the host's `/var/r
 
 Only set `mount-docker-socket: true` when Docker-in-Docker is genuinely required by your validation steps, and only on workloads you trust.
 
+The action's cleanup stops only the AGP container. Containers started through the socket keep running after the job is cancelled or the step is killed.
+
 ## Environment Variables
 
 | Variable | Required | Description |
@@ -513,15 +515,17 @@ The `machine` value must be the bare hostname of the index URL in `pyproject.tom
 If a password contains whitespace, wrap it in double quotes. Write a literal backslash as `\\`. Unquoted whitespace or a single backslash sends no credentials or the wrong ones, and you get the same 401.
 
 The content is written to a file in a private directory under `RUNNER_TEMP` and removed when the
-step ends. A final step of the action removes it again, and stops the agent container, when the job
-fails or is cancelled or the step's shell is killed. If the runner process itself is killed, the
-next job on that runner removes the file and the container (labelled `agp-action.runner`). It is
-mounted as a file (mode 644, readable by the container's `agp` user) instead of an environment
+step ends. A final step of the action removes it again, and stops the agent container, when the
+`Run AGP` step fails, is cancelled or its shell is killed. If the runner process itself is killed,
+the runner deletes the file when its next job starts, but the agent container (labelled
+`agp-action.runner`) keeps running until a later run of this action on the same runner removes it.
+It is mounted as a file (mode 644, readable by the container's `agp` user) instead of an environment
 variable, so the agent's environment sanitizer cannot strip it. That also means anything running as
 `agp` in the container can read it: the agent's shell tools, validation commands and any build
 backend that `uv lock` or pip runs. Use a read-only service account scoped to the index, not a
-personal or write-capable credential. The `npmrc-content`, `maven-settings-xml` and
-`gradle-init-script` files have the same exposure.
+personal or write-capable credential. The `maven-settings-xml` and `gradle-init-script` files have
+the same exposure. `npmrc-content` does too, and its value is also passed into the container as the
+`INPUT_NPMRC_CONTENT` environment variable.
 
 ### Private Gradle Repositories
 
@@ -556,7 +560,9 @@ ends the string early, and a single `'` makes Gradle fail with
 `> startup failed:` and the offending line. The job log masks the secret in that line only if it
 is passed unchanged as `${{ secrets.NAME }}`. Several quotes can give
 `Could not get unknown property` instead (for example `pa'ss'word`) or `Could not find method`
-(for example `pa''ss`). The `'''...'''` quoting above tolerates a `'`.
+(for example `pa''ss`). These two errors print parts of the secret, which the log does not mask;
+rotate the secret if you see them. The `'''...'''` quoting above tolerates a `'`, including one at
+the start or end of the secret.
 
 Groovy still processes backslash escapes inside `'''...'''`, so a backslash in a secret can change
 it (`\n` becomes a newline and `\\` becomes one backslash) or stop the script compiling, and a
