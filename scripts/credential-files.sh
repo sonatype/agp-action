@@ -4,17 +4,22 @@
 # Includes the third-party code listed at http://links.sonatype.com/products/clm/attributions.
 # "Sonatype" is a trademark of Sonatype, Inc.
 #
-# Sourced by action.yml and credential-files_test.sh; defines functions only.
+# Defines functions only; sourced through step-cleanup.sh.
 
 CREDENTIAL_FILE_NAMES=(maven-settings.xml init.gradle npmrc netrc)
 
 render_credential_file() {
-  local name=$1
-  local content=$2
+  local dir=$1
+  local name=$2
+  local content=$3
   local known
   for known in "${CREDENTIAL_FILE_NAMES[@]}"; do
     if [ "$known" = "$name" ]; then
-      local path="${RUNNER_TEMP}/${name}"
+      if [ -z "$dir" ]; then
+        printf '::error::No directory given for credential file %s\n' "$name" >&2
+        return 1
+      fi
+      local path="${dir}/${name}"
       printf '%s\n' "$content" > "$path" || return 1
       # 644, not 600: the agp user (uid 10000) in the container must read it
       chmod 644 "$path" || return 1
@@ -27,11 +32,13 @@ render_credential_file() {
 }
 
 remove_credential_files() {
-  if [ -z "${RUNNER_TEMP:-}" ]; then
+  local dir=${1:-}
+  if [ -z "$dir" ]; then
     return 0
   fi
   local name
   for name in "${CREDENTIAL_FILE_NAMES[@]}"; do
-    rm -f "${RUNNER_TEMP}/${name}"
+    rm -f -- "${dir}/${name}" 2>/dev/null || true
   done
+  return 0
 }

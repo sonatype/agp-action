@@ -4,8 +4,6 @@
 # Includes the third-party code listed at http://links.sonatype.com/products/clm/attributions.
 # "Sonatype" is a trademark of Sonatype, Inc.
 #
-# step-cleanup_test.sh — tests for scripts/step-cleanup.sh with a stub docker that records its
-# arguments, plus drift checks on action.yml (group H) because the wiring lives there.
 
 set -euo pipefail
 
@@ -34,7 +32,12 @@ DOCKER_LOG="${TEST_TMP}/docker.log"
 mkdir -p "${STUB_BIN}"
 cat > "${STUB_BIN}/docker" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "${DOCKER_LOG}"
+printf '[%s]' "$@" >> "${DOCKER_LOG}"
+printf '\n' >> "${DOCKER_LOG}"
+case "$1" in
+  rm) exit "${STUB_RM_RC:-0}" ;;
+  inspect) exit 1 ;;
+esac
 EOF
 chmod +x "${STUB_BIN}/docker"
 export DOCKER_LOG
@@ -43,12 +46,20 @@ PATH="${STUB_BIN}:${PATH}"
 # shellcheck source=scripts/step-cleanup.sh
 source "${STEP_CLEANUP}"
 
+OWN_ID=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+NEXT_ID=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+LEFT_ID=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+
 list_dir() {
   find "$1" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | paste -sd' ' -
 }
 
+list_tree() {
+  (cd "$1" && find . -mindepth 1 | sed 's|^\./||; s|agp-action\.[A-Za-z0-9]*|agp-action.X|' | sort | paste -sd' ' -)
+}
+
 docker_calls() {
-  if [ -e "${DOCKER_LOG}" ]; then paste -sd'|' "${DOCKER_LOG}"; fi
+  if [ -e "${DOCKER_LOG}" ]; then paste -sd';' "${DOCKER_LOG}"; fi
 }
 
 new_case() {
@@ -56,7 +67,7 @@ new_case() {
   rm -rf "${RUNNER_TEMP}" "${DOCKER_LOG}"
   mkdir -p "${RUNNER_TEMP}"
   export RUNNER_TEMP
-  unset STEP_MARKER || true
+  unset STEP_DIR || true
 }
 
 wait_for_file() {
@@ -69,86 +80,110 @@ wait_for_file() {
 }
 
 render_all() {
-  render_credential_file maven-settings.xml s >/dev/null || true
-  render_credential_file init.gradle g >/dev/null || true
-  render_credential_file npmrc n >/dev/null || true
-  render_credential_file netrc t >/dev/null || true
+  render_credential_file "$1" maven-settings.xml s >/dev/null || true
+  render_credential_file "$1" init.gradle g >/dev/null || true
+  render_credential_file "$1" npmrc n >/dev/null || true
+  render_credential_file "$1" netrc t >/dev/null || true
+}
+
+user_files() {
+  printf 'user\n' | tee "${RUNNER_TEMP}/maven-settings.xml" "${RUNNER_TEMP}/init.gradle" \
+    "${RUNNER_TEMP}/npmrc" "${RUNNER_TEMP}/netrc" >/dev/null
 }
 
 new_case h1
 claim_step
-check "H1: claim_step creates a marker named after the step's pid in RUNNER_TEMP" \
-  "agp-step.$$" \
-  "$(list_dir "${RUNNER_TEMP}")"
-
-new_case h2
+H1_FIRST="${STEP_DIR}"
 claim_step
-render_all
-printf '%s\n' cid-own > "$(agent_container_id_file)"
-touch "${RUNNER_TEMP}/keep.txt"
-H2_RC=0
-cleanup_step || H2_RC=$?
-check "H2: cleanup_step of a live step stops its container and removes its files and marker" \
-  "0|rm -f -- cid-own|keep.txt" \
-  "${H2_RC}|$(docker_calls)|$(list_dir "${RUNNER_TEMP}")"
+check "H1: claim_step makes a new private directory in RUNNER_TEMP each time" \
+  "agp-action.X agp-action.X|yes|yes" \
+  "$(list_tree "${RUNNER_TEMP}")|$([ "${H1_FIRST}" != "${STEP_DIR}" ] && echo yes || echo no)|$([ -d "${STEP_DIR}" ] && echo yes || echo no)"
+
+check "H2: claim_step without RUNNER_TEMP fails" \
+  "1" \
+  "$( (unset RUNNER_TEMP; claim_step) 2>/dev/null || printf '1')"
 
 new_case h3
+user_files
 claim_step
-render_all
-printf '%s\n' cid-old > "$(agent_container_id_file)"
-rm -f "${RUNNER_TEMP}"/*
-render_all
-printf '%s\n' cid-next > "$(agent_container_id_file)"
+render_all "${STEP_DIR}"
+printf '%s\n' "${OWN_ID}" > "$(agent_container_id_file "${STEP_DIR}")"
 H3_RC=0
 cleanup_step || H3_RC=$?
-check "H3: a step whose marker is gone leaves the next job's container and files alone" \
-  "0||agent-container.id init.gradle maven-settings.xml netrc npmrc|cid-next" \
-  "${H3_RC}|$(docker_calls)|$(list_dir "${RUNNER_TEMP}")|$(cat "$(agent_container_id_file)")"
+check "H3: cleanup_step removes its container, its files and its directory, and leaves same-named user files" \
+  "0|[rm][-f][-v][--][${OWN_ID}]|init.gradle maven-settings.xml netrc npmrc|user" \
+  "${H3_RC}|$(docker_calls)|$(list_tree "${RUNNER_TEMP}")|$(cat "${RUNNER_TEMP}/netrc")"
 
 new_case h4
-render_all
+claim_step
+OLD_DIR="${STEP_DIR}"
+rm -rf "${RUNNER_TEMP:?}"/*
+claim_step
+NEXT_DIR="${STEP_DIR}"
+render_all "${NEXT_DIR}"
+printf '%s\n' "${NEXT_ID}" > "$(agent_container_id_file "${NEXT_DIR}")"
+STEP_DIR="${OLD_DIR}"
 H4_RC=0
 cleanup_step || H4_RC=$?
-check "H4: cleanup_step before claim_step exits 0 and touches nothing" \
-  "0||init.gradle maven-settings.xml netrc npmrc" \
-  "${H4_RC}|$(docker_calls)|$(list_dir "${RUNNER_TEMP}")"
+check "H4: a step whose directory is gone leaves the next job's container and files alone" \
+  "0||agent-container.id init.gradle maven-settings.xml netrc npmrc" \
+  "${H4_RC}|$(docker_calls)|$(list_dir "${NEXT_DIR}")"
 
 new_case h5
-claim_step
-STEP_MARKER="${RUNNER_TEMP}/agp-step.99999"
-: > "${STEP_MARKER}"
-render_all
-printf '%s\n' cid-left > "$(agent_container_id_file)"
-touch "${RUNNER_TEMP}/keep.txt"
+user_files
 H5_RC=0
-cleanup_job || H5_RC=$?
-check "H5: cleanup_job stops the container and removes the files and every step marker" \
-  "0|rm -f -- cid-left|keep.txt" \
-  "${H5_RC}|$(docker_calls)|$(list_dir "${RUNNER_TEMP}")"
+cleanup_step || H5_RC=$?
+check "H5: cleanup_step before claim_step exits 0 and touches nothing" \
+  "0||init.gradle maven-settings.xml netrc npmrc" \
+  "${H5_RC}|$(docker_calls)|$(list_tree "${RUNNER_TEMP}")"
 
 new_case h6
+user_files
+claim_step
+render_all "${STEP_DIR}"
+printf '%s\n' "${LEFT_ID}" > "$(agent_container_id_file "${STEP_DIR}")"
+claim_step
+render_all "${STEP_DIR}"
+touch "${RUNNER_TEMP}/keep.txt"
 H6_RC=0
 cleanup_job || H6_RC=$?
-check "H6: cleanup_job with nothing started exits 0 and never calls docker" \
-  "0|" \
-  "${H6_RC}|$(docker_calls)"
+check "H6: cleanup_job cleans every step directory and leaves the user's files and other files alone" \
+  "0|[rm][-f][-v][--][${LEFT_ID}]|init.gradle keep.txt maven-settings.xml netrc npmrc" \
+  "${H6_RC}|$(docker_calls)|$(list_tree "${RUNNER_TEMP}")"
 
+new_case h7
 H7_RC=0
-(unset RUNNER_TEMP; cleanup_job) || H7_RC=$?
-check "H7: cleanup_job with RUNNER_TEMP unset exits 0 and never calls docker" \
+cleanup_job || H7_RC=$?
+check "H7: cleanup_job with nothing started exits 0 and never calls docker" \
   "0|" \
   "${H7_RC}|$(docker_calls)"
 
-# shellcheck disable=SC2016 # the child script expands $1 and $2 in its own shell
+H8_RC=0
+(unset RUNNER_TEMP; cleanup_job) || H8_RC=$?
+check "H8: cleanup_job with RUNNER_TEMP unset exits 0 and never calls docker" \
+  "0|" \
+  "${H8_RC}|$(docker_calls)"
+
+new_case h9
+mkdir -p "${TEST_TMP}/elsewhere"
+touch "${TEST_TMP}/elsewhere/netrc"
+ln -s "${TEST_TMP}/elsewhere" "${RUNNER_TEMP}/agp-action.link"
+cleanup_job
+check "H9: cleanup_job does not follow a symlink that looks like a step directory" \
+  "netrc" \
+  "$(list_dir "${TEST_TMP}/elsewhere")"
+
+# shellcheck disable=SC2016 # the child script expands $1 in its own shell
 STEP_CHILD='
   source "$1"
   claim_step
   trap cleanup_step EXIT
-  render_credential_file maven-settings.xml s >/dev/null
-  render_credential_file netrc t >/dev/null
-  printf "%s\n" cid-step > "$(agent_container_id_file)"
+  render_credential_file "$STEP_DIR" maven-settings.xml s >/dev/null
+  render_credential_file "$STEP_DIR" netrc t >/dev/null
+  printf "%s\n" "$OWN_ID" > "$(agent_container_id_file "$STEP_DIR")"
   touch "${CHILD_READY}"
   while [ ! -e "${CHILD_GATE:-/nonexistent}" ]; do sleep 0.1; done
+  exit "${CHILD_EXIT:-0}"
 '
 
 spawn_step() {
@@ -157,7 +192,7 @@ spawn_step() {
   rm -rf "${RUNNER_TEMP}" "${DOCKER_LOG}" "${TEST_TMP}/ready-${name}"
   mkdir -p "${RUNNER_TEMP}"
   export RUNNER_TEMP
-  CHILD_READY="${TEST_TMP}/ready-${name}" CHILD_GATE="${gate}" \
+  OWN_ID="${OWN_ID}" CHILD_READY="${TEST_TMP}/ready-${name}" CHILD_GATE="${gate}" \
     bash --noprofile --norc -e -o pipefail -c "${STEP_CHILD}" _ "${STEP_CLEANUP}" >/dev/null 2>&1 &
   SPAWN_PID=$!
   SPAWN_STATE=timeout
@@ -169,42 +204,57 @@ spawn_step() {
 spawn_step i1
 if [ "${SPAWN_STATE}" = ready ]; then kill -TERM "${SPAWN_PID}" 2>/dev/null || true; fi
 wait "${SPAWN_PID}" 2>/dev/null || true
-check "I1: SIGTERM of the step shell stops the container and removes the files" \
-  "ready|rm -f -- cid-step|" \
-  "${SPAWN_STATE}|$(docker_calls)|$(list_dir "${RUNNER_TEMP}")"
+check "I1: SIGTERM of the step shell stops the container and removes the files and directory" \
+  "ready|[rm][-f][-v][--][${OWN_ID}]|" \
+  "${SPAWN_STATE}|$(docker_calls)|$(list_tree "${RUNNER_TEMP}")"
 
 spawn_step i2
 if [ "${SPAWN_STATE}" = ready ]; then kill -KILL "${SPAWN_PID}" 2>/dev/null || true; fi
 wait "${SPAWN_PID}" 2>/dev/null || true
-I2_BEFORE="${SPAWN_STATE}|$(docker_calls)|$(list_dir "${RUNNER_TEMP}")"
+I2_BEFORE="${SPAWN_STATE}|$(docker_calls)|$(list_tree "${RUNNER_TEMP}")"
 bash --noprofile --norc -e -o pipefail -c '
   source "$1"
   cleanup_job
 ' _ "${STEP_CLEANUP}" >/dev/null 2>&1 || true
 check "I2: SIGKILL leaves everything, then the final step cleans it all up" \
-  "ready||agent-container.id agp-step.PID maven-settings.xml netrc|rm -f -- cid-step|" \
-  "$(printf '%s' "${I2_BEFORE}" | sed "s/agp-step\\.${SPAWN_PID}/agp-step.PID/")|$(docker_calls)|$(list_dir "${RUNNER_TEMP}")"
+  "ready||agp-action.X agp-action.X/agent-container.id agp-action.X/maven-settings.xml agp-action.X/netrc|[rm][-f][-v][--][${OWN_ID}]|" \
+  "${I2_BEFORE}|$(docker_calls)|$(list_tree "${RUNNER_TEMP}")"
 
 GATE="${TEST_TMP}/gate-i3"
 rm -f "${GATE}"
 spawn_step i3 "${GATE}"
 I3_PID="${SPAWN_PID}"
 I3_STATE="${SPAWN_STATE}"
-rm -f "${RUNNER_TEMP}"/*
-render_all
-printf '%s\n' cid-next > "$(agent_container_id_file)"
+rm -rf "${RUNNER_TEMP:?}"/*
+claim_step
+render_all "${STEP_DIR}"
+printf '%s\n' "${NEXT_ID}" > "$(agent_container_id_file "${STEP_DIR}")"
 touch "${GATE}"
 wait "${I3_PID}" 2>/dev/null || true
 check "I3: a step that outlives a killed runner leaves the next job's container and files alone" \
-  "ready||agent-container.id init.gradle maven-settings.xml netrc npmrc|cid-next" \
-  "${I3_STATE}|$(docker_calls)|$(list_dir "${RUNNER_TEMP}")|$(cat "$(agent_container_id_file)")"
+  "ready||agent-container.id init.gradle maven-settings.xml netrc npmrc|${NEXT_ID}" \
+  "${I3_STATE}|$(docker_calls)|$(list_dir "${STEP_DIR}")|$(cat "$(agent_container_id_file "${STEP_DIR}")")"
 
-# shellcheck disable=SC2016 # the pattern matches the literal trap line
-check "H8: action.yml has one trap, cleanup_step, and one claim_step before it" \
-  "1|1|ok" \
-  "$(grep -vE '^[[:space:]]*#' "${ACTION_YML}" | grep -cE '^[[:space:]]+trap ' || true)|$(grep -cE '^[[:space:]]+trap cleanup_step EXIT$' "${ACTION_YML}" || true)|$(
-    awk '/^[[:space:]]+claim_step$/ { c = NR } /^[[:space:]]+trap cleanup_step EXIT$/ { t = NR }
-         END { print (c && t && c < t) ? "ok" : "order" }' "${ACTION_YML}")"
+for code in 0 7; do
+  GATE="${TEST_TMP}/gate-i4-${code}"
+  touch "${GATE}"
+  RUNNER_TEMP="${TEST_TMP}/rt-i4-${code}"
+  rm -rf "${RUNNER_TEMP}"; mkdir -p "${RUNNER_TEMP}"
+  I4_RC=0
+  STUB_RM_RC=1 OWN_ID="${OWN_ID}" CHILD_READY="${TEST_TMP}/ready-i4" CHILD_GATE="${GATE}" CHILD_EXIT="${code}" \
+    RUNNER_TEMP="${RUNNER_TEMP}" bash --noprofile --norc -e -o pipefail -c "${STEP_CHILD}" _ "${STEP_CLEANUP}" \
+    >/dev/null 2>&1 || I4_RC=$?
+  check "I4: the step's own exit status ${code} survives the trap even when docker rm fails" \
+    "${code}|" \
+    "${I4_RC}|$(list_tree "${RUNNER_TEMP}")"
+done
+
+H10_ACTUAL="$(grep -vE '^[[:space:]]*#' "${ACTION_YML}" | grep -cE '^[[:space:]]+trap ' || true)"
+H10_ACTUAL="${H10_ACTUAL}|$(awk '/^[[:space:]]+claim_step$/ { c = NR } /^[[:space:]]+trap cleanup_step EXIT$/ { t = NR }
+  END { print (c && t && c < t) ? "ok" : "order" }' "${ACTION_YML}")"
+check "H10: action.yml has one trap and claims its step directory before installing it" \
+  "1|ok" \
+  "${H10_ACTUAL}"
 
 if [ "${fail}" -ne 0 ]; then
   echo "step-cleanup_test: FAILURES"

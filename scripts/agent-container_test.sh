@@ -4,8 +4,6 @@
 # Includes the third-party code listed at http://links.sonatype.com/products/clm/attributions.
 # "Sonatype" is a trademark of Sonatype, Inc.
 #
-# agent-container_test.sh — unit tests for scripts/agent-container.sh with a stub docker that
-# records its arguments, plus drift checks on action.yml (group G).
 
 set -euo pipefail
 
@@ -33,9 +31,13 @@ DOCKER_LOG="${TEST_TMP}/docker.log"
 mkdir -p "${STUB_BIN}"
 cat > "${STUB_BIN}/docker" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "${DOCKER_LOG}"
-if [ "$1" = ps ]; then printf '%s' "${STUB_PS_OUT:-}"; fi
-exit "${STUB_DOCKER_RC:-0}"
+printf '[%s]' "$@" >> "${DOCKER_LOG}"
+printf '\n' >> "${DOCKER_LOG}"
+case "$1" in
+  ps) printf '%s' "${STUB_PS_OUT:-}" ;;
+  rm) exit "${STUB_RM_RC:-0}" ;;
+  inspect) exit "${STUB_INSPECT_RC:-1}" ;;
+esac
 EOF
 chmod +x "${STUB_BIN}/docker"
 export DOCKER_LOG
@@ -44,126 +46,166 @@ PATH="${STUB_BIN}:${PATH}"
 # shellcheck source=scripts/agent-container.sh
 source "${SCRIPT_DIR}/agent-container.sh"
 
+ID1=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+ID2=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+
 list_dir() {
   find "$1" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | paste -sd' ' -
 }
 
 docker_calls() {
-  if [ -e "${DOCKER_LOG}" ]; then paste -sd'|' "${DOCKER_LOG}"; fi
+  if [ -e "${DOCKER_LOG}" ]; then paste -sd';' "${DOCKER_LOG}"; fi
 }
 
 new_case() {
+  DIR="${TEST_TMP}/d-$1"
   RUNNER_TEMP="${TEST_TMP}/rt-$1"
-  rm -rf "${RUNNER_TEMP}" "${DOCKER_LOG}"
-  mkdir -p "${RUNNER_TEMP}"
+  rm -rf "${DIR}" "${RUNNER_TEMP}" "${DOCKER_LOG}"
+  mkdir -p "${DIR}" "${RUNNER_TEMP}"
   export RUNNER_TEMP
 }
 
-check "E1: the id file lives in RUNNER_TEMP under a fixed name" \
-  "${TEST_TMP}/rt-e1/agent-container.id" \
-  "$(RUNNER_TEMP="${TEST_TMP}/rt-e1" agent_container_id_file)"
+check "E1: the id file lives in the step directory under a fixed name" \
+  "${TEST_TMP}/d-e1/agent-container.id" \
+  "$(agent_container_id_file "${TEST_TMP}/d-e1")"
 
-new_case e2
-printf '%s\n' cid123 > "${RUNNER_TEMP}/agent-container.id"
-touch "${RUNNER_TEMP}/keep.txt"
-E2_RC=0
-stop_agent_container || E2_RC=$?
-check "E2: stop removes the recorded container, then the id file, and nothing else" \
-  "0|rm -f -- cid123|keep.txt" \
-  "${E2_RC}|$(docker_calls)|$(list_dir "${RUNNER_TEMP}")"
+check "E2: no directory gives no id file path and a non-zero status" \
+  "1|" \
+  "$(agent_container_id_file "" || printf '1'; printf '|')"
 
 new_case e3
+printf '%s\n' "${ID1}" > "${DIR}/agent-container.id"
+touch "${DIR}/keep.txt"
 E3_RC=0
-stop_agent_container || E3_RC=$?
-check "E3: stop with no id file exits 0 and never calls docker" \
-  "0|" \
-  "${E3_RC}|$(docker_calls)"
+stop_agent_container "${DIR}" || E3_RC=$?
+check "E3: stop removes the recorded container with its volumes, then the id file, and nothing else" \
+  "0|[rm][-f][-v][--][${ID1}]|keep.txt" \
+  "${E3_RC}|$(docker_calls)|$(list_dir "${DIR}")"
 
 new_case e4
-: > "${RUNNER_TEMP}/agent-container.id"
 E4_RC=0
-stop_agent_container || E4_RC=$?
-check "E4: an empty id file exits 0, never calls docker and is removed" \
-  "0||" \
-  "${E4_RC}|$(docker_calls)|$(list_dir "${RUNNER_TEMP}")"
+stop_agent_container "${DIR}" || E4_RC=$?
+check "E4: stop with no id file exits 0 and never calls docker" \
+  "0|" \
+  "${E4_RC}|$(docker_calls)"
 
 new_case e5
-printf '%s\n' cid123 > "${RUNNER_TEMP}/agent-container.id"
+: > "${DIR}/agent-container.id"
 E5_RC=0
-STUB_DOCKER_RC=1 bash --noprofile --norc -e -o pipefail -c '
-  source "$1"
-  stop_agent_container
-' _ "${SCRIPT_DIR}/agent-container.sh" >/dev/null 2>&1 || E5_RC=$?
-check "E5: a failing docker rm still exits 0 and removes the id file" \
-  "0|rm -f -- cid123|" \
-  "${E5_RC}|$(docker_calls)|$(list_dir "${RUNNER_TEMP}")"
+stop_agent_container "${DIR}" || E5_RC=$?
+check "E5: an empty id file exits 0, never calls docker and is removed" \
+  "0||" \
+  "${E5_RC}|$(docker_calls)|$(list_dir "${DIR}")"
 
 new_case e6
-printf '%s\n' cid123 > "${RUNNER_TEMP}/agent-container.id"
+printf '%s\n' "${ID1}" > "${DIR}/agent-container.id"
 E6_RC=0
-{ stop_agent_container && stop_agent_container; } || E6_RC=$?
-check "E6: stopping twice exits 0 and calls docker once" \
-  "0|rm -f -- cid123" \
-  "${E6_RC}|$(docker_calls)"
+E6_OUT="$(STUB_RM_RC=1 STUB_INSPECT_RC=1 bash --noprofile --norc -e -o pipefail -c '
+  source "$1"
+  stop_agent_container "$2"
+' _ "${SCRIPT_DIR}/agent-container.sh" "${DIR}" 2>&1)" || E6_RC=$?
+check "E6: a failing rm of a container that is already gone exits 0 under -e, silently" \
+  "0||" \
+  "${E6_RC}|${E6_OUT}|$(list_dir "${DIR}")"
 
 new_case e7
+printf '%s\n' "${ID1}" > "${DIR}/agent-container.id"
 E7_RC=0
-(unset RUNNER_TEMP; stop_agent_container) || E7_RC=$?
-check "E7: stop with RUNNER_TEMP unset exits 0 and never calls docker" \
-  "0|" \
-  "${E7_RC}|$(docker_calls)"
+E7_OUT="$(STUB_RM_RC=1 STUB_INSPECT_RC=0 bash --noprofile --norc -e -o pipefail -c '
+  source "$1"
+  stop_agent_container "$2"
+' _ "${SCRIPT_DIR}/agent-container.sh" "${DIR}" 2>&1)" || E7_RC=$?
+check "E7: a container that survives rm is reported with a warning and still exits 0" \
+  "0|::warning::Could not remove the agent container ${ID1}|[rm][-f][-v][--][${ID1}];[inspect][--][${ID1}]" \
+  "${E7_RC}|${E7_OUT}|$(docker_calls)"
 
 new_case e8
-printf '%s\n' 'cid with space' > "${RUNNER_TEMP}/agent-container.id"
-stop_agent_container || true
-check "E8: the id is passed as one argument after --" \
-  "rm -f -- cid with space" \
-  "$(docker_calls)"
+printf '%s\n' "${ID1}" > "${DIR}/agent-container.id"
+E8_RC=0
+{ stop_agent_container "${DIR}" && stop_agent_container "${DIR}"; } || E8_RC=$?
+check "E8: stopping twice exits 0 and calls docker once" \
+  "0|[rm][-f][-v][--][${ID1}]" \
+  "${E8_RC}|$(docker_calls)"
+
+new_case e9
+E9_RC=0
+stop_agent_container "" || E9_RC=$?
+check "E9: stop with no directory exits 0 and never calls docker" \
+  "0|" \
+  "${E9_RC}|$(docker_calls)"
+
+new_case e10
+printf '%s\n' '--all' > "${DIR}/agent-container.id"
+stop_agent_container "${DIR}" || true
+check "E10: an id file that does not hold a container id never reaches docker" \
+  "|" \
+  "$(docker_calls)|$(list_dir "${DIR}")"
+
+new_case e11
+mkdir -p "${DIR}/agent-container.id/sub"
+E11_RC=0
+bash --noprofile --norc -e -o pipefail -c '
+  source "$1"
+  stop_agent_container "$2"
+' _ "${SCRIPT_DIR}/agent-container.sh" "${DIR}" >/dev/null 2>&1 || E11_RC=$?
+check "E11: an id file that cannot be removed does not fail the cleanup under -e" \
+  "0" \
+  "${E11_RC}"
 
 check "L1: the label names the runner and its RUNNER_TEMP" \
-  "agp-action.runner=r1|${TEST_TMP}/rt-l1" \
-  "$(RUNNER_NAME=r1 RUNNER_TEMP="${TEST_TMP}/rt-l1" agent_container_label)"
+  "agp-action.runner=my runner|${TEST_TMP}/rt-l1" \
+  "$(RUNNER_NAME='my runner' RUNNER_TEMP="${TEST_TMP}/rt-l1" agent_container_label)"
 
-new_case l2
-L2_RC=0
-RUNNER_NAME=r1 STUB_PS_OUT=$'c1\nc2\n' sweep_stale_agent_containers || L2_RC=$?
-check "L2: sweep lists by this runner's label and removes each container found" \
-  "0|ps -aq --filter label=agp-action.runner=r1|${RUNNER_TEMP}|rm -f -- c1|rm -f -- c2" \
-  "${L2_RC}|$(docker_calls)"
+check "L2: no label without RUNNER_TEMP" \
+  "1|" \
+  "$( (unset RUNNER_TEMP; agent_container_label) || printf '1'; printf '|')"
 
 new_case l3
 L3_RC=0
-RUNNER_NAME=r1 sweep_stale_agent_containers || L3_RC=$?
-check "L3: sweep with nothing found exits 0 and only lists" \
-  "0|ps -aq --filter label=agp-action.runner=r1|${RUNNER_TEMP}" \
+L3_OUT="$(RUNNER_NAME='my runner' STUB_PS_OUT="${ID1}"$'\n'"${ID2}"$'\n' sweep_stale_agent_containers)" || L3_RC=$?
+check "L3: sweep lists by this runner's label as one argument and removes each container found" \
+  "0|[ps][-aq][--no-trunc][--filter][label=agp-action.runner=my runner|${RUNNER_TEMP}];[rm][-f][-v][--][${ID1}];[rm][-f][-v][--][${ID2}]" \
   "${L3_RC}|$(docker_calls)"
-
-new_case l4
-L4_RC=0
-(unset RUNNER_TEMP; sweep_stale_agent_containers) || L4_RC=$?
-check "L4: sweep with RUNNER_TEMP unset exits 0 and never calls docker" \
-  "0|" \
-  "${L4_RC}|$(docker_calls)"
+check "L4: sweep says how many leftover containers it removed" \
+  "🧹 Removed 2 leftover AGP container(s) from an earlier job on this runner" \
+  "${L3_OUT}"
 
 new_case l5
 L5_RC=0
-STUB_DOCKER_RC=1 STUB_PS_OUT=c1 bash --noprofile --norc -e -o pipefail -c '
+L5_OUT="$(RUNNER_NAME=r1 sweep_stale_agent_containers)" || L5_RC=$?
+check "L5: sweep with nothing found exits 0, only lists and prints nothing" \
+  "0|[ps][-aq][--no-trunc][--filter][label=agp-action.runner=r1|${RUNNER_TEMP}]|" \
+  "${L5_RC}|$(docker_calls)|${L5_OUT}"
+
+new_case l6
+L6_RC=0
+(unset RUNNER_TEMP; RUNNER_NAME=r1 sweep_stale_agent_containers) || L6_RC=$?
+check "L6: sweep with RUNNER_TEMP unset exits 0 and never calls docker" \
+  "0|" \
+  "${L6_RC}|$(docker_calls)"
+
+new_case l7
+L7_RC=0
+RUNNER_NAME='' STUB_PS_OUT="${ID1}" sweep_stale_agent_containers >/dev/null || L7_RC=$?
+check "L7: sweep with RUNNER_NAME empty exits 0 and never calls docker" \
+  "0|" \
+  "${L7_RC}|$(docker_calls)"
+
+new_case l8
+L8_RC=0
+STUB_RM_RC=1 STUB_PS_OUT="${ID1}" RUNNER_NAME=r1 bash --noprofile --norc -e -o pipefail -c '
   source "$1"
   sweep_stale_agent_containers
-' _ "${SCRIPT_DIR}/agent-container.sh" >/dev/null 2>&1 || L5_RC=$?
-check "L5: a failing docker still exits 0 under -e" \
+' _ "${SCRIPT_DIR}/agent-container.sh" >/dev/null 2>&1 || L8_RC=$?
+check "L8: a failing docker still exits 0 under -e" \
   "0" \
-  "${L5_RC}"
+  "${L8_RC}"
 
-# shellcheck disable=SC2016 # the pattern matches a literal command substitution
-check "G3: docker run labels the container with agent_container_label" \
-  "1" \
-  "$(grep -cE '^[[:space:]]+--label "\$\(agent_container_label\)" \\$' "${ACTION_YML}" || true)"
-
-# shellcheck disable=SC2016 # the pattern matches a literal function name
-check "G4: the step sweeps stale containers after it installs the trap" \
-  "ok" \
-  "$(awk '/^[[:space:]]+trap cleanup_step EXIT$/ { t = NR } /^[[:space:]]+sweep_stale_agent_containers$/ { w = NR } END { print (t && w && t < w) ? "ok" : "order" }' "${ACTION_YML}")"
+new_case l9
+(cd "${RUNNER_TEMP}" && touch "${ID2}" && RUNNER_NAME=r1 STUB_PS_OUT='* --all' sweep_stale_agent_containers >/dev/null) || true
+check "L9: sweep output that is not a container id is never globbed or passed to docker rm" \
+  "[ps][-aq][--no-trunc][--filter][label=agp-action.runner=r1|${RUNNER_TEMP}]" \
+  "$(docker_calls)"
 
 # shellcheck disable=SC2016 # the pattern matches a literal shell variable
 check "G1: docker run records the container id with --cidfile" \
@@ -171,9 +213,21 @@ check "G1: docker run records the container id with --cidfile" \
   "$(grep -cE '^[[:space:]]+--cidfile "\$AGENT_CONTAINER_ID_FILE" \\$' "${ACTION_YML}" || true)"
 
 # shellcheck disable=SC2016 # the pattern matches a literal shell variable
-check "G2: a stale id file is removed before docker run, which refuses an existing one" \
+check "G2: docker run labels the container with the runner label" \
+  "1|1" \
+  "$(grep -cE '^[[:space:]]+--label "\$AGENT_CONTAINER_LABEL" \\$' "${ACTION_YML}" || true)|$(grep -cE '^[[:space:]]+AGENT_CONTAINER_LABEL=\$\(agent_container_label\)$' "${ACTION_YML}" || true)"
+
+# shellcheck disable=SC2016 # the pattern matches a literal shell variable
+check "G3: the id file lives in the step directory" \
   "1" \
-  "$(grep -cE '^[[:space:]]+rm -f "\$AGENT_CONTAINER_ID_FILE"$' "${ACTION_YML}" || true)"
+  "$(grep -cE '^[[:space:]]+AGENT_CONTAINER_ID_FILE=\$\(agent_container_id_file "\$STEP_DIR"\)$' "${ACTION_YML}" || true)"
+
+check "G4: the step sweeps after it installs the trap and before docker run" \
+  "ok" \
+  "$(awk '/^[[:space:]]+trap cleanup_step EXIT$/ { t = NR }
+          /^[[:space:]]+sweep_stale_agent_containers$/ { w = NR }
+          /^[[:space:]]+docker run --rm / && !d { d = NR }
+          END { print (t && w && d && t < w && w < d) ? "ok" : "order" }' "${ACTION_YML}")"
 
 if [ "${fail}" -ne 0 ]; then
   echo "agent-container_test: FAILURES"

@@ -4,7 +4,7 @@
 # Includes the third-party code listed at http://links.sonatype.com/products/clm/attributions.
 # "Sonatype" is a trademark of Sonatype, Inc.
 #
-# Sourced by action.yml and step-cleanup_test.sh; defines functions only.
+# Defines functions only; sourced by action.yml.
 
 STEP_CLEANUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/credential-files.sh
@@ -12,29 +12,41 @@ source "${STEP_CLEANUP_DIR}/credential-files.sh"
 # shellcheck source=scripts/agent-container.sh
 source "${STEP_CLEANUP_DIR}/agent-container.sh"
 
-STEP_MARKER_PREFIX=agp-step
+STEP_DIR_PREFIX=agp-action
 
 claim_step() {
-  STEP_MARKER="${RUNNER_TEMP}/${STEP_MARKER_PREFIX}.$$"
-  : > "$STEP_MARKER" || return 1
+  if [ -z "${RUNNER_TEMP:-}" ]; then
+    echo "::error::RUNNER_TEMP is not set" >&2
+    return 1
+  fi
+  STEP_DIR=$(mktemp -d "${RUNNER_TEMP}/${STEP_DIR_PREFIX}.XXXXXXXX") || return 1
 }
 
-# A step that outlives a killed runner finds its marker gone once the next job empties RUNNER_TEMP.
-cleanup_step() {
-  if [ -z "${STEP_MARKER:-}" ] || [ ! -e "$STEP_MARKER" ]; then
-    return 0
-  fi
-  stop_agent_container
-  remove_credential_files
-  rm -f "$STEP_MARKER"
+clean_step_dir() {
+  local dir=$1
+  remove_credential_files "$dir"
+  stop_agent_container "$dir"
+  rmdir -- "$dir" 2>/dev/null || true
   return 0
 }
 
-cleanup_job() {
-  stop_agent_container
-  remove_credential_files
-  if [ -n "${RUNNER_TEMP:-}" ]; then
-    rm -f "${RUNNER_TEMP}/${STEP_MARKER_PREFIX}".*
+# The next job empties RUNNER_TEMP, so a step that outlives a killed runner finds its directory gone.
+cleanup_step() {
+  if [ -z "${STEP_DIR:-}" ] || [ ! -d "$STEP_DIR" ]; then
+    return 0
   fi
+  clean_step_dir "$STEP_DIR"
+}
+
+cleanup_job() {
+  if [ -z "${RUNNER_TEMP:-}" ]; then
+    return 0
+  fi
+  local dir
+  for dir in "${RUNNER_TEMP}/${STEP_DIR_PREFIX}".*; do
+    if [ -d "$dir" ] && [ ! -L "$dir" ]; then
+      clean_step_dir "$dir"
+    fi
+  done
   return 0
 }
