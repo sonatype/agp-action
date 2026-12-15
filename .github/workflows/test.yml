@@ -88,7 +88,7 @@ jobs:
   cleanup-after-kill:
     name: Cleanup after Run AGP is killed
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
@@ -96,7 +96,7 @@ jobs:
 
       - name: Build a long-running stand-in image
         run: |
-          printf 'FROM alpine:3.20\nENTRYPOINT ["sleep","600"]\n' | docker build -q -t agp-cleanup-test:local -
+          printf 'FROM alpine:3.20\nENTRYPOINT ["sleep","120"]\n' | docker build -q -t agp-cleanup-test:local -
 
       - name: Kill the Run AGP shell once its container is up
         run: |
