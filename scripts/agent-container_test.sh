@@ -34,6 +34,7 @@ mkdir -p "${STUB_BIN}"
 cat > "${STUB_BIN}/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${DOCKER_LOG}"
+if [ "$1" = ps ]; then printf '%s' "${STUB_PS_OUT:-}"; fi
 exit "${STUB_DOCKER_RC:-0}"
 EOF
 chmod +x "${STUB_BIN}/docker"
@@ -118,6 +119,51 @@ stop_agent_container || true
 check "E8: the id is passed as one argument after --" \
   "rm -f -- cid with space" \
   "$(docker_calls)"
+
+check "L1: the label names the runner and its RUNNER_TEMP" \
+  "agp-action.runner=r1|${TEST_TMP}/rt-l1" \
+  "$(RUNNER_NAME=r1 RUNNER_TEMP="${TEST_TMP}/rt-l1" agent_container_label)"
+
+new_case l2
+L2_RC=0
+RUNNER_NAME=r1 STUB_PS_OUT=$'c1\nc2\n' sweep_stale_agent_containers || L2_RC=$?
+check "L2: sweep lists by this runner's label and removes each container found" \
+  "0|ps -aq --filter label=agp-action.runner=r1|${RUNNER_TEMP}|rm -f -- c1|rm -f -- c2" \
+  "${L2_RC}|$(docker_calls)"
+
+new_case l3
+L3_RC=0
+RUNNER_NAME=r1 sweep_stale_agent_containers || L3_RC=$?
+check "L3: sweep with nothing found exits 0 and only lists" \
+  "0|ps -aq --filter label=agp-action.runner=r1|${RUNNER_TEMP}" \
+  "${L3_RC}|$(docker_calls)"
+
+new_case l4
+L4_RC=0
+(unset RUNNER_TEMP; sweep_stale_agent_containers) || L4_RC=$?
+check "L4: sweep with RUNNER_TEMP unset exits 0 and never calls docker" \
+  "0|" \
+  "${L4_RC}|$(docker_calls)"
+
+new_case l5
+L5_RC=0
+STUB_DOCKER_RC=1 STUB_PS_OUT=c1 bash --noprofile --norc -e -o pipefail -c '
+  source "$1"
+  sweep_stale_agent_containers
+' _ "${SCRIPT_DIR}/agent-container.sh" >/dev/null 2>&1 || L5_RC=$?
+check "L5: a failing docker still exits 0 under -e" \
+  "0" \
+  "${L5_RC}"
+
+# shellcheck disable=SC2016 # the pattern matches a literal command substitution
+check "G3: docker run labels the container with agent_container_label" \
+  "1" \
+  "$(grep -cE '^[[:space:]]+--label "\$\(agent_container_label\)" \\$' "${ACTION_YML}" || true)"
+
+# shellcheck disable=SC2016 # the pattern matches a literal function name
+check "G4: the step sweeps stale containers after it installs the trap" \
+  "ok" \
+  "$(awk '/^[[:space:]]+trap cleanup_step EXIT$/ { t = NR } /^[[:space:]]+sweep_stale_agent_containers$/ { w = NR } END { print (t && w && t < w) ? "ok" : "order" }' "${ACTION_YML}")"
 
 # shellcheck disable=SC2016 # the pattern matches a literal shell variable
 check "G1: docker run records the container id with --cidfile" \

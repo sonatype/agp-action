@@ -12,6 +12,23 @@ agent_container_id_file() {
   printf '%s' "${RUNNER_TEMP}/${AGENT_CONTAINER_ID_FILE_NAME}"
 }
 
+agent_container_label() {
+  printf 'agp-action.runner=%s|%s' "${RUNNER_NAME:-}" "${RUNNER_TEMP}"
+}
+
+# A runner runs one job at a time, so any labelled container still present when a job starts is left over.
+sweep_stale_agent_containers() {
+  if [ -z "${RUNNER_TEMP:-}" ]; then
+    return 0
+  fi
+  local ids id
+  ids=$(docker ps -aq --filter "label=$(agent_container_label)" 2>/dev/null || true)
+  for id in $ids; do
+    docker rm -f -- "$id" >/dev/null 2>&1 || true
+  done
+  return 0
+}
+
 stop_agent_container() {
   if [ -z "${RUNNER_TEMP:-}" ]; then
     return 0

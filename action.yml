@@ -295,6 +295,7 @@ runs:
         source "${{ github.action_path }}/scripts/step-cleanup.sh"
         claim_step
         trap cleanup_step EXIT
+        sweep_stale_agent_containers
 
         # Create Maven settings.xml if provided
         MVN_SETTINGS_MOUNT=""
@@ -373,6 +374,7 @@ runs:
         # shellcheck disable=SC2086
         docker run --rm \
           --cidfile "$AGENT_CONTAINER_ID_FILE" \
+          --label "$(agent_container_label)" \
           -v "${{ github.workspace }}:/github/workspace" \
           ${MVN_SETTINGS_MOUNT} \
           ${GRADLE_INIT_MOUNT} \
