@@ -66,7 +66,8 @@ stop_agent_container() {
   id_file=$(agent_container_id_file "$dir")
   id=$(cat -- "$id_file" 2>/dev/null || true)
   if is_container_id "$id"; then
-    remove_agent_container "$id" || true
+    # Keep the id file when the container survives, so the final step can retry.
+    remove_agent_container "$id" || return 0
   fi
   rm -f -- "$id_file" 2>/dev/null || true
   return 0

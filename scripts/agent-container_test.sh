@@ -118,6 +118,9 @@ E7_OUT="$(STUB_RM_RC=1 STUB_INSPECT_RC=0 bash --noprofile --norc -e -o pipefail 
 check "E7: a container that survives rm is reported with a warning and still exits 0" \
   "0|::warning::Could not remove the agent container ${ID1}|[rm][-f][-v][--][${ID1}];[inspect][--][${ID1}]" \
   "${E7_RC}|${E7_OUT}|$(docker_calls)"
+check "E7b: the id file is kept when rm fails and the container survives, so the final step can retry" \
+  "agent-container.id" \
+  "$(list_dir "${DIR}")"
 
 new_case e8
 printf '%s\n' "${ID1}" > "${DIR}/agent-container.id"

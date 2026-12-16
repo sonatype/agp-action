@@ -102,6 +102,10 @@ check "H1: claim_step makes a new private directory in RUNNER_TEMP each time" \
 check "H2: claim_step without RUNNER_TEMP fails" \
   "1" \
   "$( (unset RUNNER_TEMP; claim_step) 2>/dev/null || printf '1')"
+# shellcheck disable=SC2016 # the child shell expands $1
+check "H2b: claim_step with a comma in RUNNER_TEMP fails" \
+  "1" \
+  "$(env RUNNER_TEMP="/tmp/a,b" bash --noprofile --norc -c 'unset STEP_DIR; source "$1"; claim_step' _ "${STEP_CLEANUP}" 2>/dev/null || printf '1')"
 
 new_case h3
 user_files

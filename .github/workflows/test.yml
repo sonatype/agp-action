@@ -85,6 +85,10 @@ jobs:
         run: |
           bash scripts/step-cleanup_test.sh
 
+      - name: Test workspace ownership restore
+        run: |
+          bash scripts/restore-workspace-ownership_test.sh
+
   cleanup-after-kill:
     name: Cleanup after Run AGP is killed
     runs-on: ubuntu-latest
@@ -122,7 +126,7 @@ jobs:
         run: |
           test -e "$RUNNER_TEMP/killed" || { echo "::error::the Run AGP shell was never killed"; cat "$RUNNER_TEMP/killer.log"; exit 1; }
           left=$(find "$RUNNER_TEMP" -path '*/agp-action.*' 2>/dev/null)
-          running=$(docker ps -q --filter "label=agp-action.runner=${RUNNER_NAME}|${RUNNER_TEMP}")
+          running=$(docker ps -aq --filter "label=agp-action.runner=${RUNNER_NAME}|${RUNNER_TEMP}")
           echo "left: [${left}] running: [${running}]"
           test -z "$left" || { echo "::error::credential files left in RUNNER_TEMP"; exit 1; }
           test -z "$running" || { echo "::error::agent container still running"; exit 1; }

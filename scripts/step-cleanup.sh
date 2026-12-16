@@ -19,6 +19,10 @@ claim_step() {
     echo "::error::RUNNER_TEMP is not set" >&2
     return 1
   fi
+  if [[ "$RUNNER_TEMP" == *","* ]]; then
+    echo "::error::RUNNER_TEMP must not contain a comma; --mount parses a comma-separated list and would reject the bind path" >&2
+    return 1
+  fi
   STEP_DIR=$(mktemp -d "${RUNNER_TEMP}/${STEP_DIR_PREFIX}.XXXXXXXX") || return 1
 }
 
