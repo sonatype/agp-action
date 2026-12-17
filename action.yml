@@ -291,21 +291,19 @@ runs:
           echo "DEBUG: INPUT_VULNERABILITIES first 200 chars: ${INPUT_VULNERABILITIES:0:200}"
         fi
 
-        # Credential files rendered below live in RUNNER_TEMP. Register one cleanup trap before the
-        # first file is written (a bash EXIT trap is single-valued, so per-block traps override each
-        # other). Variables expand when the trap fires, and unset ones expand to nothing.
-        trap 'rm -f "${MAVEN_SETTINGS_PATH:-}" "${GRADLE_INIT_PATH:-}" "${NPMRC_PATH:-}" "${NETRC_PATH:-}"' EXIT
+        # One EXIT trap for the whole step: a second EXIT trap would replace it.
+        source "${{ github.action_path }}/scripts/step-cleanup.sh"
+        claim_step
+        trap cleanup_step EXIT
+        sweep_stale_agent_containers
 
         # Create Maven settings.xml if provided
         MVN_SETTINGS_MOUNT=""
         MVN_SETTINGS_ENV=""
         if [ -n "$INPUT_MAVEN_SETTINGS_XML" ]; then
-          MAVEN_SETTINGS_PATH="${RUNNER_TEMP}/maven-settings.xml"
-          printf '%s\n' "$INPUT_MAVEN_SETTINGS_XML" > "$MAVEN_SETTINGS_PATH"
-          # Use 644 instead of 600 so the agp user (uid 10000) inside Docker can read it
-          chmod 644 "$MAVEN_SETTINGS_PATH"
+          MAVEN_SETTINGS_PATH=$(render_credential_file "$STEP_DIR" maven-settings.xml "$INPUT_MAVEN_SETTINGS_XML")
           echo "📦 Created Maven settings.xml for private repository authentication"
-          MVN_SETTINGS_MOUNT="-v ${MAVEN_SETTINGS_PATH}:/home/agp/.m2/settings.xml:ro"
+          MVN_SETTINGS_MOUNT="--mount type=bind,source=${MAVEN_SETTINGS_PATH},target=/home/agp/.m2/settings.xml,readonly"
           MVN_SETTINGS_ENV="-e MVN_SETTINGS=/home/agp/.m2/settings.xml"
         fi
 
@@ -319,12 +317,9 @@ runs:
         GRADLE_INIT_MOUNT=""
         GRADLE_HOME_ENV=""
         if [ -n "$INPUT_GRADLE_INIT_SCRIPT" ]; then
-          GRADLE_INIT_PATH="${RUNNER_TEMP}/init.gradle"
-          printf '%s\n' "$INPUT_GRADLE_INIT_SCRIPT" > "$GRADLE_INIT_PATH"
-          # Use 644 instead of 600 so the agp user (uid 10000) inside Docker can read it
-          chmod 644 "$GRADLE_INIT_PATH"
+          GRADLE_INIT_PATH=$(render_credential_file "$STEP_DIR" init.gradle "$INPUT_GRADLE_INIT_SCRIPT")
           echo "📦 Created Gradle init script for private repository authentication"
-          GRADLE_INIT_MOUNT="-v ${GRADLE_INIT_PATH}:/home/agp/.gradle/init.gradle:ro"
+          GRADLE_INIT_MOUNT="--mount type=bind,source=${GRADLE_INIT_PATH},target=/home/agp/.gradle/init.gradle,readonly"
           GRADLE_HOME_ENV="-e GRADLE_USER_HOME=/home/agp/.gradle"
         fi
 
@@ -352,10 +347,8 @@ runs:
         # Mount npmrc as file if content provided (same pattern as Maven settings)
         NPMRC_MOUNT=""
         if [ -n "$INPUT_NPMRC_CONTENT" ]; then
-          NPMRC_PATH="${RUNNER_TEMP}/npmrc"
-          printf '%s\n' "$INPUT_NPMRC_CONTENT" > "$NPMRC_PATH"
-          chmod 644 "$NPMRC_PATH"
-          NPMRC_MOUNT="-v ${NPMRC_PATH}:/home/agp/.npmrc:ro"
+          NPMRC_PATH=$(render_credential_file "$STEP_DIR" npmrc "$INPUT_NPMRC_CONTENT")
+          NPMRC_MOUNT="--mount type=bind,source=${NPMRC_PATH},target=/home/agp/.npmrc,readonly"
           echo "📦 npmrc mounted for private registry authentication"
         fi
 
@@ -368,18 +361,20 @@ runs:
           if printf '%s\n' "$INPUT_NETRC_CONTENT" | grep -Eq '^[[:space:]]*(login|password)[[:space:]]*$'; then
             echo "::warning::netrc-content has an empty login or password; check that the referenced secrets are set"
           fi
-          NETRC_PATH="${RUNNER_TEMP}/netrc"
-          printf '%s\n' "$INPUT_NETRC_CONTENT" > "$NETRC_PATH"
-          # Use 644 instead of 600 so the agp user (uid 10000) inside Docker can read it
-          chmod 644 "$NETRC_PATH"
-          NETRC_MOUNT="-v ${NETRC_PATH}:/home/agp/.netrc:ro"
+          NETRC_PATH=$(render_credential_file "$STEP_DIR" netrc "$INPUT_NETRC_CONTENT")
+          NETRC_MOUNT="--mount type=bind,source=${NETRC_PATH},target=/home/agp/.netrc,readonly"
           echo "📦 netrc mounted for private pip/uv index authentication"
         fi
+
+        AGENT_CONTAINER_ID_FILE=$(agent_container_id_file "$STEP_DIR")
+        AGENT_CONTAINER_LABEL=$(agent_container_label)
 
         # Run AGP container (gh CLI included in image)
         # Note: We add git safe.directory config to handle GitHub Actions checkout
         # shellcheck disable=SC2086
         docker run --rm \
+          --cidfile "$AGENT_CONTAINER_ID_FILE" \
+          --label "$AGENT_CONTAINER_LABEL" \
           -v "${{ github.workspace }}:/github/workspace" \
           ${MVN_SETTINGS_MOUNT} \
           ${GRADLE_INIT_MOUNT} \
@@ -457,3 +452,10 @@ runs:
         echo "groups-upgraded=" >> $GITHUB_OUTPUT
         echo "groups-failed=" >> $GITHUB_OUTPUT
         echo "pr-urls=" >> $GITHUB_OUTPUT
+
+    - name: Clean up credential files and agent container
+      if: ${{ always() }}
+      shell: bash
+      run: |
+        source "${{ github.action_path }}/scripts/step-cleanup.sh"
+        cleanup_job
